@@ -15,6 +15,34 @@ const allowed = [
 ];
 if (dry) allowed.push(/^echo "[^"$`;|&<>\\]{0,200}"$/);
 const theme = '{ "name": "Testkube Light", "background": "#ffffff", "foreground": "#1f2328", "cursor": "#5840c8", "selection": "#e4dffb", "black": "#1f2328", "red": "#cf222e", "green": "#116329", "yellow": "#7d4e00", "blue": "#5840c8", "magenta": "#8250df", "cyan": "#1b7c83", "white": "#6e7781", "brightBlack": "#57606a", "brightRed": "#a40e26", "brightGreen": "#1a7f37", "brightYellow": "#633c01", "brightBlue": "#6d55d8", "brightMagenta": "#a475f9", "brightCyan": "#3192aa", "brightWhite": "#8c959f" }';
+// A diagram is 2 to 5 boxes, left to right. Too long a text is cut, so the boxes stay readable.
+const cleanDiagram = (list, id) => {
+  if (!Array.isArray(list)) return null;
+  const boxes = list.map((b) => ({
+    label: String((b && b.label) || '').trim().slice(0, 40),
+    note: String((b && b.note) || '').trim().slice(0, 60),
+    to_next: String((b && b.to_next) || '').trim(),
+    highlight: !!(b && b.highlight)
+  })).filter((b) => b.label);
+  if (boxes.length < 2 || boxes.length > 5) {
+    console.log('Shot ' + id + ': left out a diagram with ' + boxes.length + ' boxes. It needs 2 to 5.');
+    return null;
+  }
+  boxes.forEach((b, i) => {
+    if (b.to_next.length > 12 || i === boxes.length - 1) b.to_next = '';
+  });
+  return boxes;
+};
+// Points are 2 to 4 short lines that appear one by one.
+const cleanPoints = (list, id) => {
+  if (!Array.isArray(list)) return null;
+  const items = list.map((p) => String(p || '').trim().slice(0, 90)).filter(Boolean);
+  if (items.length < 2 || items.length > 4) {
+    if (items.length) console.log('Shot ' + id + ': left out ' + items.length + ' points. It needs 2 to 4.');
+    return null;
+  }
+  return items;
+};
 fs.mkdirSync(work + '/shots', { recursive: true });
 const manifest = [];
 script.shots.forEach((shot, i) => {
@@ -27,7 +55,9 @@ script.shots.forEach((shot, i) => {
     const echo = list.map((c) => c.match(/^echo "(.*)"$/)).find(Boolean);
     caption = echo ? echo[1] : String(script.title || '');
   }
-  const commands = list.filter((c) => {
+  const diagram = cleanDiagram(shot.diagram, id);
+  const points = diagram ? null : cleanPoints(shot.points, id);
+  const commands = (diagram || points) ? [] : list.filter((c) => {
     if (c === 'clear' || (!dry && /^echo /.test(c))) return false;
     const ok = allowed.some((rule) => rule.test(c));
     if (!ok) console.log('Shot ' + id + ': left out a command that is not allowed: ' + c);
@@ -52,9 +82,12 @@ script.shots.forEach((shot, i) => {
     fs.writeFileSync(work + '/shots/shot-' + id + '.tape', tape.join('\n') + '\n');
   }
   fs.writeFileSync(work + '/shots/say-' + id + '.txt', say + '\n');
-  manifest.push({ id: id, caption: caption, terminal: commands.length > 0 });
+  manifest.push({ id: id, caption: caption, terminal: commands.length > 0, diagram: diagram, points: points });
   const words = say.split(/\s+/).filter(Boolean).length;
-  console.log('Shot ' + id + ': ' + (commands.length ? 'terminal, ' + commands.length + ' command(s)' : 'caption card') + ', ' + words + ' words');
+  const kind = diagram ? 'diagram, ' + diagram.length + ' boxes'
+    : points ? 'points, ' + points.length
+    : commands.length ? 'terminal, ' + commands.length + ' command(s)' : 'caption card';
+  console.log('Shot ' + id + ': ' + kind + ', ' + words + ' words');
 });
 fs.writeFileSync(work + '/shots/shots.json', JSON.stringify(manifest, null, 2) + '\n');
 const narration = script.shots.map((s) => String(s.say || '').trim()).join('\n\n');

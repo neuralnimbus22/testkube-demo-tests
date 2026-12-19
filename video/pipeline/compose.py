@@ -2,6 +2,7 @@
 # terminal shots, each with its narration, joined into one file.
 import glob
 import json
+import math
 import os
 import subprocess
 import sys
@@ -22,6 +23,13 @@ MUTED = (96, 94, 112)
 PURPLE = (88, 64, 200)
 LAVENDER = (243, 240, 255)
 WHITE = (255, 255, 255)
+# Diagram colors, from the "How Testkube fits" base diagram in KUBIE.
+NAVY = (22, 15, 49)          # text and lines, #160F31
+BORDER = (207, 203, 253)     # box borders, #CFCBFD
+ACCENT = (80, 72, 228)       # Testkube boxes, #5048E4
+AMBER = (254, 178, 64)       # step numbers and the moving dot, #FEB240
+SOFT = (232, 229, 255)       # Testkube box fill, #E8E5FF
+GREY = (122, 117, 158)       # notes and arrow words, #7A759E
 # Terminal window: the clip from VHS is 1600 x 790 and sits under a 46 px title bar.
 WIN_X, WIN_Y, WIN_W, BAR, FOOT = 160, 172, 1600, 46, 16
 CLIP_W, CLIP_H = 1600, 790
@@ -57,6 +65,7 @@ def font(weight, size):
         'bold': ['Inter-Bold.otf', 'Inter-Bold.ttf', 'DejaVuSans-Bold.ttf'],
         'semibold': ['Inter-SemiBold.otf', 'Inter-SemiBold.ttf', 'DejaVuSans-Bold.ttf'],
         'regular': ['Inter-Regular.otf', 'Inter-Regular.ttf', 'DejaVuSans.ttf'],
+        'mono': ['Inconsolata-Regular.ttf', 'Inconsolata.otf', 'DejaVuSansMono.ttf'],
     }[weight]
     for name in files:
         found = glob.glob('/usr/share/fonts/**/' + name, recursive=True)
@@ -279,6 +288,222 @@ def terminal(caption, clip, audio, path):
     return total
 
 
+def stream_encode(total, audio, path, frame_at):
+    """Encodes frames one by one. frame_at(t) returns (key, render); while the key
+    stays the same, the last frame is sent again instead of drawn again."""
+    tmp = path[:-4] + '.part.mp4'
+    log = path[:-4] + '.log'
+    cmd = ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '%dx%d' % (W, H),
+           '-r', str(FPS), '-i', 'pipe:0']
+    if audio:
+        cmd += ['-i', audio]
+        af = '[1:a]loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100,apad[a]'
+    else:
+        cmd += ['-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo']
+        af = '[1:a]anull[a]'
+    cmd += ['-filter_complex', '[0:v]format=yuv420p[v];' + af, '-map', '[v]', '-map', '[a]',
+            '-t', '%.3f' % total] + ENC + [tmp]
+    with open(log, 'wb') as err:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=err)
+        last_key, data = None, None
+        try:
+            for i in range(int(math.ceil(total * FPS))):
+                key, render = frame_at(i / FPS)
+                if data is None or key != last_key:
+                    data = render().tobytes()
+                    last_key = key
+                p.stdin.write(data)
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        code = p.wait()
+    if code != 0:
+        sys.stderr.write(open(log, errors='replace').read()[-3000:])
+        raise SystemExit('ffmpeg failed while encoding ' + path)
+    os.replace(tmp, path)
+    return total
+
+
+def diagram_box(item, bw, bh, number):
+    """One box: white with a light purple border, or purple for a Testkube part.
+    An amber circle holds the step number."""
+    hi = bool(item.get('highlight'))
+    pad = 24
+    img = Image.new('RGBA', (bw + 2 * pad, bh + 2 * pad), (0, 0, 0, 0))
+    shadow = Image.new('RGBA', img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle((pad, pad + 10, pad + bw, pad + bh + 10), radius=24,
+                                             fill=(40, 30, 90, 50))
+    img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(14)))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((pad, pad, pad + bw, pad + bh), radius=24, fill=(SOFT if hi else WHITE) + (255,),
+                        outline=(ACCENT if hi else BORDER) + (255,), width=6 if hi else 4)
+    cx, cy, r = pad + 38, pad + 38, 22
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=AMBER + (255,))
+    d.text((cx, cy), str(number), font=font('bold', 26), fill=NAVY, anchor='mm')
+    big = bw >= 300
+    label = text_block(item['label'], font('bold', 40 if big else 34), NAVY, bw - 56, align='center', spacing=1.1)
+    note = None
+    if item.get('note'):
+        note = text_block(item['note'], font('regular', 27 if big else 24), GREY, bw - 44, align='center',
+                          spacing=1.15)
+    block_h = label.height + (note.height + 12 if note else 0)
+    top = pad + (bh - block_h) // 2 + 14
+    img.alpha_composite(label, (pad + (bw - label.width) // 2, top))
+    if note:
+        img.alpha_composite(note, (pad + (bw - note.width) // 2, top + label.height + 12))
+    return img, pad
+
+
+def diagram(caption, items, audio, path):
+    """Boxes left to right, one step per box. They appear one by one while the
+    narrator talks, the arrows draw in between, then an amber dot runs the flow."""
+    voice = duration(audio) if audio else 0
+    total = max(5.0, voice + 0.8)
+    n = len(items)
+    gap, margin, bh = 150, 140, 300
+    bw = int(min(420, (W - 2 * margin - (n - 1) * gap) / n))
+    x0 = (W - (n * bw + (n - 1) * gap)) // 2
+    y0 = 610 - bh // 2
+    xs = [x0 + i * (bw + gap) for i in range(n)]
+    cy = y0 + bh // 2
+
+    base = soft_background(0.9).convert('RGBA')
+    head = text_block(caption, font('bold', 56), INK, 1500)
+    base.alpha_composite(head, (WIN_X - 4, max(30, 100 - head.height // 2)))
+    base.alpha_composite(logo_at(190), (W - 96 - 190, 80))
+    boxes = [diagram_box(it, bw, bh, i + 1) for i, it in enumerate(items)]
+    words = [text_block(it['to_next'], font('mono', 23), GREY, gap - 16, align='center')
+             if it.get('to_next') and i < n - 1 else None for i, it in enumerate(items)]
+    white = Image.new('RGBA', (W, H), WHITE + (255,))
+
+    anim, draw_t = 0.45, 0.35
+    reveal_end = max(1.6, min(total * 0.72, total - 1.6))
+    step = (reveal_end - 0.4) / n
+    starts = [0.4 + i * step for i in range(n)]
+    flow_start = starts[-1] + anim + 0.4
+    hop, rest = 0.7, 0.2
+    cycle = (n - 1) * (hop + rest) + 0.8
+
+    def arrow_ends(i):
+        return xs[i] + bw + 14, xs[i + 1] - 12
+
+    def state(t):
+        boxes_p = [clamp((t - s) / anim) for s in starts]
+        arrows_p = [clamp((t - (starts[i + 1] - draw_t)) / draw_t) for i in range(n - 1)]
+        dot = None
+        if n > 1 and t >= flow_start:
+            u = (t - flow_start) % cycle
+            k = int(u // (hop + rest))
+            f = (u - k * (hop + rest)) / hop
+            if k < n - 1 and f <= 1:
+                dot = (k, f)
+        moving = t < 0.3 or dot is not None or any(0 < p < 1 for p in boxes_p + arrows_p)
+        return boxes_p, arrows_p, dot, moving
+
+    def render(t, boxes_p, arrows_p, dot):
+        fr = base.copy()
+        d = ImageDraw.Draw(fr)
+        for i, p in enumerate(arrows_p):
+            if p <= 0:
+                continue
+            x1, x2 = arrow_ends(i)
+            d.line((x1, cy, x1 + (x2 - x1) * p, cy), fill=NAVY + (255,), width=5)
+            if p >= 1:
+                d.polygon([(x2 + 4, cy), (x2 - 18, cy - 13), (x2 - 18, cy + 13)], fill=NAVY + (255,))
+            if words[i] is not None:
+                w = words[i]
+                fr.alpha_composite(with_alpha(w, p), (int((x1 + x2) / 2 - w.width / 2), cy - 24 - w.height))
+        for i, p in enumerate(boxes_p):
+            if p <= 0:
+                continue
+            img, pad = boxes[i]
+            e = ease_out(p)
+            fr.alpha_composite(with_alpha(img, e), (xs[i] - pad, y0 - pad + round(30 * (1 - e))))
+        if dot is not None:
+            k, f = dot
+            x1, x2 = arrow_ends(k)
+            x = x1 + (x2 - x1) * f
+            d = ImageDraw.Draw(fr)
+            d.ellipse((x - 20, cy - 20, x + 20, cy + 20), fill=AMBER + (90,))
+            d.ellipse((x - 11, cy - 11, x + 11, cy + 11), fill=AMBER + (255,), outline=NAVY + (255,), width=2)
+        if t < 0.3:
+            fr = Image.blend(fr, white, 1 - t / 0.3)
+        return fr.convert('RGB')
+
+    def frame_at(t):
+        boxes_p, arrows_p, dot, moving = state(t)
+        key = ('frame', round(t * FPS)) if moving else ('still', tuple(boxes_p), tuple(arrows_p))
+        return key, lambda: render(t, boxes_p, arrows_p, dot)
+
+    return stream_encode(total, audio, path, frame_at)
+
+
+def point_row(text, number, width):
+    """One point: a white row with a light purple border and an amber number."""
+    txt = text_block(text, font('semibold', 44), NAVY, width - 150, spacing=1.12)
+    rh = max(112, txt.height + 44)
+    pad = 24
+    img = Image.new('RGBA', (width + 2 * pad, rh + 2 * pad), (0, 0, 0, 0))
+    shadow = Image.new('RGBA', img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle((pad, pad + 8, pad + width, pad + rh + 8), radius=22,
+                                             fill=(40, 30, 90, 40))
+    img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(12)))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((pad, pad, pad + width, pad + rh), radius=22, fill=WHITE + (255,),
+                        outline=BORDER + (255,), width=4)
+    cx, cy, r = pad + 62, pad + rh // 2, 30
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=AMBER + (255,))
+    d.text((cx, cy), str(number), font=font('bold', 30), fill=NAVY, anchor='mm')
+    img.alpha_composite(txt, (pad + 118, pad + (rh - txt.height) // 2 + 2))
+    return img, pad, rh
+
+
+def points(caption, items, audio, path):
+    """A headline and two to four short points that appear one by one with the narration."""
+    voice = duration(audio) if audio else 0
+    total = max(4.0, voice + 0.8)
+    n = len(items)
+    base = soft_background(0.9).convert('RGBA')
+    head = text_block(caption, font('bold', 62), INK, 1450)
+    base.alpha_composite(head, (WIN_X - 4, 150))
+    base.alpha_composite(logo_at(190), (W - 96 - 190, 80))
+    purple, _ = mascots(0.55)
+    base.alpha_composite(purple, (W - 120 - purple.width, H - 60 - purple.height))
+    width = 1380
+    rows = [point_row(it, i + 1, width) for i, it in enumerate(items)]
+    y = 150 + head.height + 64
+    ys = []
+    for img, pad, rh in rows:
+        ys.append(y)
+        y += rh + 26
+    white = Image.new('RGBA', (W, H), WHITE + (255,))
+
+    anim = 0.45
+    reveal_end = max(1.4, min(total * 0.75, total - 1.4))
+    step = (reveal_end - 0.4) / n
+    starts = [0.4 + i * step for i in range(n)]
+
+    def frame_at(t):
+        ps = [clamp((t - s) / anim) for s in starts]
+        moving = t < 0.3 or any(0 < p < 1 for p in ps)
+
+        def render():
+            fr = base.copy()
+            for (img, pad, rh), yy, p in zip(rows, ys, ps):
+                if p <= 0:
+                    continue
+                e = ease_out(p)
+                fr.alpha_composite(with_alpha(img, e), (WIN_X - pad - round(40 * (1 - e)), yy - pad))
+            if t < 0.3:
+                fr = Image.blend(fr, white, 1 - t / 0.3)
+            return fr.convert('RGB')
+
+        key = ('frame', round(t * FPS)) if moving else ('still', tuple(ps))
+        return key, render
+
+    return stream_encode(total, audio, path, frame_at)
+
+
 def main():
     script = json.load(open(WORK + '/script.json'))
     shots = json.load(open(WORK + '/shots/shots.json'))
@@ -294,7 +519,13 @@ def main():
         audio = audio if os.path.exists(audio) else None
         clip = WORK + '/shots/shot-' + sid + '.mp4'
         path = SCENES + '/' + sid + '.mp4'
-        if shot.get('terminal') and os.path.exists(clip):
+        if shot.get('diagram'):
+            secs = diagram(shot['caption'], shot['diagram'], audio, path)
+            kind = 'diagram, %d boxes' % len(shot['diagram'])
+        elif shot.get('points'):
+            secs = points(shot['caption'], shot['points'], audio, path)
+            kind = 'points, %d' % len(shot['points'])
+        elif shot.get('terminal') and os.path.exists(clip):
             secs = terminal(shot['caption'], clip, audio, path)
             kind = 'terminal'
         else:

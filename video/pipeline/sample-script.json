@@ -1,5 +1,11 @@
 { "title": "make-video pipeline check",
   "shots": [
-    { "caption": "Pipeline check", "say": "This is a pipeline check. It has no voice.", "commands": [] },
+    { "caption": "Pipeline check", "say": "This is a pipeline check. It has no voice.",
+      "points": [ "The script came from a sample file", "Each visual is drawn on the runner", "Nothing is sent to ElevenLabs" ] },
+    { "caption": "How the pipeline fits", "say": "A ticket goes in and a video comes out.",
+      "diagram": [
+        { "label": "Linear ticket", "note": "What the video shows", "to_next": "read" },
+        { "label": "Test Workflow", "note": "Steps run on the runner", "highlight": true, "to_next": "save" },
+        { "label": "Video", "note": "Kept as a run artifact" } ] },
     { "caption": "Recording works", "say": "If this video plays, recording and joining work.", "commands": [ "echo \"Recording works in the Kubernetes cluster\"" ] }
   ] }
