@@ -1,0 +1,122 @@
+apiVersion: testworkflows.testkube.io/v1
+kind: TestWorkflow
+metadata:
+  name: make-video
+  labels:
+    purpose: video
+spec:
+  config:
+    ticket:
+      type: string
+      description: Linear ticket that holds the video spec, for example TSE-965
+      default: TSE-965
+    dry_run:
+      type: boolean
+      description: Pipeline check. Skips Linear, Claude and ElevenLabs and makes a silent test video
+      default: false
+    script_only:
+      type: boolean
+      description: Stops after the script. Skips the recording and the voice, so it spends no ElevenLabs credits
+      default: false
+    voice_id:
+      type: string
+      description: ElevenLabs voice. The default is David - Clear, Engaging Narrator
+      default: 7XkX76XEW6r4fDrg7o7e
+    voice_model:
+      type: string
+      description: ElevenLabs model
+      default: eleven_v4
+  # Git holds the files. Testkube clones the video folder of this branch to /data/repo/video.
+  content:
+    git:
+      uri: https://github.com/neuralnimbus22/testkube-demo-tests
+      revision: video-context
+      paths:
+      - video
+  container:
+    env:
+    - name: TICKET
+      value: '{{config.ticket}}'
+    - name: DRY_RUN
+      value: '{{config.dry_run}}'
+    - name: VOICE_ID
+      value: '{{config.voice_id}}'
+    - name: VOICE_MODEL
+      value: '{{config.voice_model}}'
+    - name: TK_MCP_URL
+      value: https://api.testkube.io/organizations/{{organization.id}}/environments/{{environment.id}}/mcp
+    - name: ELEVENLABS_API_KEY
+      value: '{{credential("tw-make-video-rkdtdb1")}}'
+    - name: LINEAR_API_KEY
+      value: '{{credential("tw-make-video-rbvl8v1")}}'
+    - name: TK_ACCESS_TOKEN
+      value: '{{credential("tw-make-video-rdz2p81")}}'
+    - name: CLAUDE_CODE_OAUTH_TOKEN
+      value: '{{credential("tw-make-video-rsbpjk1")}}'
+  steps:
+  - name: Read the video ticket from Linear
+    condition: passed&&string(config.dry_run)!="true"
+    shell: sh /data/repo/video/pipeline/read-ticket.sh
+    container:
+      image: alpine:3.20
+  - name: Write the script with Claude
+    condition: passed&&string(config.dry_run)!="true"
+    shell: sh /data/repo/video/pipeline/write-script.sh
+    container:
+      image: node:22-slim
+  - name: Use the sample script (pipeline check)
+    condition: passed&&string(config.dry_run)=="true"
+    shell: mkdir -p /data/work && cp /data/repo/video/pipeline/sample-script.json /data/work/script.json
+    container:
+      image: alpine:3.20
+  - name: Turn the script into shots
+    shell: node /data/repo/video/pipeline/build-shots.js /data/work/script.json /data/work
+    container:
+      image: node:22-slim
+  - name: Record the terminal shots (pipeline check)
+    condition: passed&&string(config.dry_run)=="true"
+    timeout: 20m
+    shell: sh /data/repo/video/pipeline/record.sh check
+    container:
+      image: ghcr.io/charmbracelet/vhs:latest
+      env:
+      - name: VHS_NO_SANDBOX
+        value: 'true'
+  - name: Record the terminal shots
+    condition: passed&&string(config.dry_run)!="true"&&string(config.script_only)!="true"
+    timeout: 20m
+    shell: sh /data/repo/video/pipeline/record.sh real
+    container:
+      image: ghcr.io/charmbracelet/vhs:latest
+      env:
+      - name: VHS_NO_SANDBOX
+        value: 'true'
+  - name: Record the voice with ElevenLabs
+    condition: passed&&string(config.dry_run)!="true"&&string(config.script_only)!="true"
+    shell: sh /data/repo/video/pipeline/voice.sh
+    container:
+      image: alpine:3.20
+  - name: Build the branded video
+    condition: passed&&string(config.script_only)!="true"
+    shell: sh /data/repo/video/pipeline/compose.sh
+    container:
+      image: ghcr.io/charmbracelet/vhs:latest
+  - name: Save the video and its files
+    condition: always
+    artifacts:
+      paths:
+      - /data/out/**/*
+      - /data/work/*.json
+      - /data/work/*.jsonl
+      - /data/work/*.txt
+      - /data/work/*.md
+      - /data/work/shots/*.tape
+      - /data/work/shots/*.txt
+      - /data/work/shots/*.json
+  execution:
+    tags:
+      ticket: '{{config.ticket}}'
+    target:
+      match:
+        name:
+        - testkube-runner

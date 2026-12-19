@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Skill",
+      "Read",
+      "Glob",
+      "Grep",
+      "WebSearch",
+      "WebFetch(domain:docs.testkube.io)"
+    ]
+  }
+}

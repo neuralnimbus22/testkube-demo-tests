@@ -1,0 +1,11 @@
+{ "permissions": { "allow": [
+  "mcp__testkube__list_executions",
+  "mcp__testkube__query_executions",
+  "mcp__testkube__get_execution_info",
+  "mcp__testkube__fetch_execution_logs",
+  "mcp__testkube__lookup_execution_id",
+  "mcp__testkube__list_workflows",
+  "mcp__testkube__get_workflow",
+  "mcp__testkube__list_artifacts",
+  "mcp__testkube__read_artifact"
+] } }

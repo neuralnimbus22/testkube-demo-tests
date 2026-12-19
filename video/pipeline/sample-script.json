@@ -1,0 +1,5 @@
+{ "title": "make-video pipeline check",
+  "shots": [
+    { "caption": "Pipeline check", "say": "This is a pipeline check. It has no voice.", "commands": [] },
+    { "caption": "Recording works", "say": "If this video plays, recording and joining work.", "commands": [ "echo \"Recording works in the Kubernetes cluster\"" ] }
+  ] }
