@@ -8,6 +8,17 @@ echo "Context from Git:"
 echo "Installing Claude Code"
 npm install -g @anthropic-ai/claude-code >/dev/null 2>&1
 cat "$V/prompt.md" /data/work/ticket.md > /data/work/prompt.md
+# Mark the folder from Git as trusted. Without this, Claude Code ignores the
+# permissions in .claude/settings.json, and the skill cannot read the docs.
+node -e '
+const fs = require("fs");
+const f = process.env.HOME + "/.claude.json";
+let c = {};
+try { c = JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) {}
+c.projects = c.projects || {};
+for (const p of process.argv.slice(1)) c.projects[p] = Object.assign(c.projects[p] || {}, { hasTrustDialogAccepted: true });
+fs.writeFileSync(f, JSON.stringify(c));
+' /data/repo "$V"
 # Claude Code runs inside the folder from Git, so it loads CLAUDE.md, the skills and the settings there.
 cd "$V"
 echo "Asking Claude for the script of $TICKET"
